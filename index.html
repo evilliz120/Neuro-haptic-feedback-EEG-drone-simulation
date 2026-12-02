@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neuro-Haptic Drone Sim — EEG image → drone → rumble</title>
+<style>
+  :root { --bg:#ffffff; --panel:rgba(255,255,255,.9); --line:#c5d1da; --cyan:#17894a; --mag:#d6336c; --red:#e03131; --green:#12a150; --txt:#1c2833; --dim:#6b7a88; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:12px/1.4 Consolas,"SF Mono",Menlo,monospace; overflow:hidden; }
+  #gl { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .panel { position:fixed; top:12px; width:310px; max-height:calc(100% - 24px); overflow:auto; padding:12px 14px; background:var(--panel);
+           border:1px solid var(--line); border-radius:10px; backdrop-filter:blur(8px); box-shadow:0 4px 18px rgba(30,60,80,.12); }
+  #left { left:12px; } #right { right:12px; }
+  h2 { margin:0 0 8px; font-size:11px; letter-spacing:.18em; color:var(--cyan); font-weight:700; }
+  h2 small { color:var(--dim); letter-spacing:0; font-weight:400; margin-left:6px; }
+  .sec { margin-bottom:14px; } .sec:last-child { margin-bottom:0; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:3px 0; }
+  .k { color:var(--dim); } .v { color:var(--txt); font-weight:600; }
+  input[type=text], select { width:100%; background:#f4f7f9; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:5px 7px; font:inherit; }
+  input[type=range] { width:100%; accent-color:var(--cyan); }
+  button { background:#f1f6f3; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--cyan); color:#000; background:#e4f4ea; }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px; }
+  #drop { border:1.5px dashed #8fb3a0; border-radius:8px; min-height:92px; display:flex; align-items:center; justify-content:center; text-align:center;
+          color:var(--dim); padding:8px; cursor:pointer; position:relative; overflow:hidden; transition:.15s; background:#fafcfb; }
+  #drop.over { border-color:var(--cyan); background:rgba(23,137,74,.08); color:var(--cyan); }
+  #thumb { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.55; display:none; }
+  #dropLabel { position:relative; z-index:1; text-shadow:0 0 6px #fff; }
+  canvas#wave { width:100%; height:64px; background:#fafcfd; border:1px solid var(--line); border-radius:6px; display:block; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#aab4bc; margin-right:6px; }
+  .dot.ok { background:var(--green); box-shadow:0 0 6px var(--green); } .dot.warn { background:#f59f00; } .dot.bad { background:var(--red); }
+  .bar { height:10px; background:#eaf0f3; border:1px solid var(--line); border-radius:5px; overflow:hidden; }
+  .bar > i { display:block; height:100%; width:0%; background:linear-gradient(90deg,#12a150,#f2b705,#e03131); transition:width .08s; }
+  .tof .bar > i { background:var(--cyan); } .tof.near .bar > i { background:var(--red); } .tof.near .v { color:var(--red); }
+  #banner { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); padding:10px 22px; background:var(--panel); border:1px solid var(--line);
+            border-radius:999px; font-size:15px; letter-spacing:.08em; box-shadow:0 4px 18px rgba(30,60,80,.15); white-space:nowrap; }
+  #banner b { color:var(--cyan); } #banner.turn b { color:var(--mag); } #banner.warn { border-color:var(--red); box-shadow:0 0 22px rgba(224,49,49,.35); }
+  #title { position:fixed; top:14px; left:50%; transform:translateX(-50%); color:var(--dim); letter-spacing:.3em; font-size:11px; pointer-events:none; }
+  #msg { position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:var(--bg); color:var(--red); font-size:15px; text-align:center; padding:30px; z-index:9; }
+  .badge { display:block; padding:6px 10px; border-radius:8px; border:1px solid var(--line); font-weight:600; font-size:11px; margin-bottom:12px; background:#f4f7f9; }
+  .badge.off { color:var(--dim); } .badge.warn { color:#b87400; border-color:#e6b95a; background:rgba(245,159,0,.10); }
+  .badge.ok { color:var(--green); border-color:#7fd1a2; background:rgba(18,161,80,.10); box-shadow:0 0 10px rgba(18,161,80,.2); }
+  .hint { color:var(--dim); font-size:11px; margin-top:6px; }
+  kbd { background:#f1f6f3; border:1px solid var(--line); border-radius:4px; padding:0 4px; }
+  @media (max-width:900px){ .panel{ width:240px; } }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="title">NEURO-HAPTIC DRONE SIM</div>
+<div id="msg"></div>
+
+<!-- ============ LEFT: EEG input ============ -->
+<div id="left" class="panel">
+  <div class="sec">
+    <h2>EEG INPUT ZONE <small>brainwave image → command</small></h2>
+    <div id="drop"><img id="thumb" alt=""><div id="dropLabel">Drop EEG waveform / spectrogram images here<br>or click to choose (multiple = queued)</div></div>
+    <input id="file" type="file" accept="image/*" multiple hidden>
+    <div class="btns">
+      <button data-sample="alpha">⟡ Alpha sample</button><button data-sample="beta">⟡ Beta sample</button>
+      <button data-sample="emg1">⟡ EMG ×1 (left)</button><button data-sample="emg2">⟡ EMG ×2 (right)</button>
+    </div>
+  </div>
+  <div class="sec">
+    <h2>DECODED STATE</h2>
+    <canvas id="wave" width="560" height="128"></canvas>
+    <div class="row"><span class="k">state</span><span class="v" id="dState">— waiting for image —</span></div>
+    <div class="row"><span class="k">command</span><span class="v" id="dCmd">—</span></div>
+    <div class="row"><span class="k">confidence</span><span class="v" id="dConf">—</span></div>
+    <div class="row"><span class="k">source</span><span class="v" id="dSrc">—</span></div>
+    <div class="row"><span class="k">queue</span><span class="v" id="dQueue">0</span></div>
+  </div>
+  <div class="sec">
+    <h2>CLASSIFIER API</h2>
+    <div class="row"><span><span class="dot" id="apiDot"></span><span id="apiTxt">not checked</span></span><button id="apiTest">test</button></div>
+    <input type="text" id="apiUrl" value="http://localhost:5000/classify" spellcheck="false">
+    <div class="hint">Run <b>python eeg_classifier.py</b> (or the Colab + ngrok URL). Without it, a filename-based demo decoder is used.</div>
+  </div>
+  <div class="sec">
+    <h2>FLIGHT SETTINGS</h2>
+    <div class="row"><span class="k">speed gain</span><span class="v" id="gainV">×2.0</span></div>
+    <input type="range" id="gain" min="0.5" max="4" step="0.1" value="2">
+    <div class="row" style="margin-top:6px"><span class="k">hold forward</span>
+      <select id="hold" style="width:auto"><option value="0">until next cmd</option><option value="3">3 s</option><option value="6">6 s</option></select></div>
+    <div class="btns"><button id="camBtn">camera: iso</button><button id="resetBtn">reset (R)</button></div>
+    <div class="hint">Debug keys: <kbd>1</kbd> hover <kbd>2</kbd> forward <kbd>Q</kbd>/<kbd>E</kbd> turn L/R <kbd>C</kbd> camera</div>
+  </div>
+</div>
+
+<!-- ============ RIGHT: telemetry ============ -->
+<div id="right" class="panel">
+  <div id="padBadge" class="badge off">Controller: Not detected (connect, then press a button)</div>
+  <div class="sec">
+    <h2>EEG INPUT</h2>
+    <div class="row"><span class="k">decoded</span><span class="v" id="tDecoded">—</span></div>
+    <div class="row"><span class="k">flight</span><span class="v" id="tFlight">HOVER 0.00 m/s</span></div>
+    <div class="row"><span class="k">heading</span><span class="v" id="tHead">000°</span></div>
+  </div>
+  <div class="sec">
+    <h2>LiDAR / ToF RAYS <small>red &lt; 1.5 m</small></h2>
+    <div id="tofs"></div>
+  </div>
+  <div class="sec">
+    <h2>HAPTIC OUTPUT <small>live motor drive</small></h2>
+    <div class="row"><span class="k">Left Motor (strong)</span><span class="v" id="hL">0%</span></div><div class="bar"><i id="hLb"></i></div>
+    <div class="row" style="margin-top:6px"><span class="k">Right Motor (weak)</span><span class="v" id="hR">0%</span></div><div class="bar"><i id="hRb"></i></div>
+    <div class="hint">Rumble starts inside 1.5 m, quadratic up to full at 0.2 m.</div>
+  </div>
+  <div class="sec">
+    <h2>CONTROLLER RUMBLE</h2>
+    <div class="btns"><button id="padTest">Test Vibration (1s)</button><button id="padOff">mute: off</button></div>
+    <div class="hint">Plug in / pair the controller, then press any button on it so Chrome exposes it.</div>
+  </div>
+</div>
+
+<div id="banner">AWAITING EEG INPUT</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+<script>
+"use strict";
+/* =====================================================================
+   NEURO-HAPTIC DRONE SIM  — single file
+   EEG image -> (classifier API) -> command -> drone -> 4 ToF beams -> haptics -> gamepad rumble
+   Simulation state/maths are plain JS (no THREE) so they stay testable; THREE only draws.
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const CFG = { R: 0.35, WARN: 1.5, NEAR: 0.35, MAXR: 6.0, VBASE: 1.0, TURN_RATE: 2.2, QUEUE_GAP: 2.5, HAPTIC_HZ: 8 };
+
+if (typeof THREE === "undefined") {
+  $("msg").style.display = "flex";
+  $("msg").innerHTML = "Could not load three.js from the CDN.<br>Check your internet connection and reload.";
+  throw new Error("THREE missing");
+}
+
+/* ---------------------------------------------------------------- world (AABBs in the XZ plane) */
+const T = 0.5, HALF = 12;
+const BOXES = [
+  // outer walls
+  { x0:-HALF-T, x1: HALF+T, z0:-HALF-T, z1:-HALF,   kind:"wall" },
+  { x0:-HALF-T, x1: HALF+T, z0: HALF,   z1: HALF+T, kind:"wall" },
+  { x0:-HALF-T, x1:-HALF,   z0:-HALF,   z1: HALF,   kind:"wall" },
+  { x0: HALF,   x1: HALF+T, z0:-HALF,   z1: HALF,   kind:"wall" },
+];
+const addBox = (cx, cz, w, d) => BOXES.push({ x0:cx-w/2, x1:cx+w/2, z0:cz-d/2, z1:cz+d/2, kind:"obst" });
+addBox(-4,-4,1.6,1.6); addBox(4,-2,1.6,1.6); addBox(-6,3,8,.5); addBox(6,5,.5,8);
+addBox(0,-8,3,1);      addBox(-8,-8,2,2);    addBox(8,-8,4,.5);  addBox(9.75,-6.5,.5,3);
+addBox(-9,-1,.5,5);    addBox(2,1,1,1);
+const START = { x:0, z:8, yaw:0 };
+
+function rayBox(ox, oz, dx, dz, b) {            // slab test, returns distance or Infinity
+  let tmin = -Infinity, tmax = Infinity;
+  for (const [o, d, lo, hi] of [[ox, dx, b.x0, b.x1], [oz, dz, b.z0, b.z1]]) {
+    if (Math.abs(d) < 1e-9) { if (o < lo || o > hi) return Infinity; }
+    else { let t1 = (lo - o) / d, t2 = (hi - o) / d; if (t1 > t2) [t1, t2] = [t2, t1]; tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2); }
+  }
+  if (tmax < Math.max(tmin, 0)) return Infinity;
+  return tmin >= 0 ? tmin : 0;
+}
+const rayDist = (ox, oz, dx, dz) => Math.min(CFG.MAXR, ...BOXES.map(b => rayBox(ox, oz, dx, dz, b)));
+const blocked = (x, z) => BOXES.some(b => x > b.x0 - CFG.R && x < b.x1 + CFG.R && z > b.z0 - CFG.R && z < b.z1 + CFG.R);
+// body-frame directions for heading `yaw` (forward = -Z at yaw 0, +yaw turns LEFT)
+const dirs = yaw => ({ front:[-Math.sin(yaw), -Math.cos(yaw)], left:[-Math.cos(yaw), Math.sin(yaw)],
+                       right:[Math.cos(yaw), -Math.sin(yaw)], back:[Math.sin(yaw), Math.cos(yaw)] });
+
+/* ---------------------------------------------------------------- sim state */
+const S = { x:START.x, z:START.z, yaw:START.yaw, yawTarget:START.yaw, v:0, mode:"HOVER", speedCmd:0, gain:2, holdS:0, holdUntil:0,
+            ranges:{front:CFG.MAXR,left:CFG.MAXR,right:CFG.MAXR,back:CFG.MAXR}, contact:false, dec:null, hapL:0, hapR:0, t:0,
+            cam:"iso", mute:false, camYaw:0 };
+const prox = d => clamp((CFG.WARN - d) / (CFG.WARN - CFG.NEAR), 0, 1);
+
+function senseRanges() {
+  const D = dirs(S.yaw);
+  for (const k of ["front","left","right","back"]) S.ranges[k] = rayDist(S.x, S.z, D[k][0], D[k][1]);
+}
+// Rumble intensity: 1.5 m -> 0.0 ... 0.2 m -> 1.0, quadratic
+const rumbleI = d => { const p = clamp((CFG.WARN - d) / (CFG.WARN - 0.2), 0, 1); return p * p; };
+function rumbleMix(r) {                       // left wall (+50% front/back) -> strong/left, right wall (+50% front/back) -> weak/right
+  const iF = rumbleI(r.front), iB = rumbleI(r.back), iL = rumbleI(r.left), iR = rumbleI(r.right), fb = 0.5 * (iF + iB);
+  return { L: clamp(iL + fb, 0, 1), R: clamp(iR + fb, 0, 1), any: Math.min(r.front, r.left, r.right, r.back) < CFG.WARN };
+}
+function stepSim(dt) {
+  S.t += dt;
+  if (S.mode === "FORWARD" && S.holdUntil && S.t > S.holdUntil) { S.mode = "HOVER"; S.speedCmd = 0; S.holdUntil = 0; }
+  const e = S.yawTarget - S.yaw; S.yaw += clamp(e, -CFG.TURN_RATE * dt, CFG.TURN_RATE * dt);
+  const vT = S.mode === "FORWARD" ? S.speedCmd * S.gain * CFG.VBASE : 0;
+  S.v += (vT - S.v) * Math.min(1, 4 * dt);
+  const dx = -Math.sin(S.yaw) * S.v * dt, dz = -Math.cos(S.yaw) * S.v * dt; S.contact = false;
+  if (!blocked(S.x + dx, S.z)) S.x += dx; else S.contact = true;
+  if (!blocked(S.x, S.z + dz)) S.z += dz; else S.contact = true;
+  if (S.contact) S.v *= 0.3;
+  senseRanges();
+}
+function resetDrone() { Object.assign(S, { x:START.x, z:START.z, yaw:START.yaw, yawTarget:START.yaw, v:0, mode:"HOVER", speedCmd:0, holdUntil:0 }); senseRanges(); }
+
+/* ---------------------------------------------------------------- command handling */
+function applyCommand(c) {
+  S.dec = c; const cmd = c.command;
+  if (cmd === "FORWARD") { S.mode = "FORWARD"; S.speedCmd = clamp(+c.speed || 0.5, 0, 2); S.holdUntil = S.holdS ? S.t + S.holdS : 0; }
+  else if (cmd === "HOVER") { S.mode = "HOVER"; S.speedCmd = 0; S.holdUntil = 0; }
+  else if (cmd === "TURN_LEFT") S.yawTarget += Math.PI / 2;
+  else if (cmd === "TURN_RIGHT") S.yawTarget -= Math.PI / 2;
+  setWave(c.waveform, cmd);
+  const pretty = cmd === "FORWARD" ? `FORWARD ${(+c.speed).toFixed(2)} m/s` : cmd === "HOVER" ? "HOVER" : cmd === "TURN_LEFT" ? "TURN LEFT 90°" : cmd === "TURN_RIGHT" ? "TURN RIGHT 90°" : cmd;
+  $("dState").textContent = c.state || "—"; $("dCmd").textContent = pretty;
+  $("dConf").textContent = c.confidence != null ? Math.round(c.confidence * 100) + "%" : "—"; $("dSrc").textContent = c.source || "—";
+  $("tDecoded").textContent = `${c.state || "?"} → ${pretty}`;
+  banner(`${c.state || "?"} → <b>${pretty}</b>`, cmd.startsWith("TURN"));
+}
+function banner(html, turn) { const b = $("banner"); b.innerHTML = html; b.classList.toggle("turn", !!turn); }
+
+/* ---------------------------------------------------------------- classifier API + demo fallback */
+let apiOK = false;
+function setApi(state, txt) { $("apiDot").className = "dot " + state; $("apiTxt").textContent = txt; }
+async function apiTest() {
+  const base = $("apiUrl").value.replace(/\/classify\/?$/, "");
+  try { const r = await fetch(base + "/health", { headers:{ "ngrok-skip-browser-warning":"1" } }); apiOK = r.ok; setApi(r.ok ? "ok" : "bad", r.ok ? "API online" : "API error " + r.status); }
+  catch (e) { apiOK = false; setApi("warn", "offline → demo decoder"); }
+}
+function synthWave(kind) {
+  const a = [], n = 128;
+  for (let i = 0; i < n; i++) { const t = i / n * 2; let v = 0;
+    if (kind === "alpha") v = Math.sin(2*Math.PI*10*t); else if (kind === "beta") v = .7*Math.sin(2*Math.PI*20*t) + .4*Math.sin(2*Math.PI*17*t);
+    else v = .2*Math.sin(2*Math.PI*10*t) + (Math.abs(t - 0.7) < .17 || (kind === "emg2" && Math.abs(t - 1.45) < .17) ? 1.5*(Math.random() - .5) : 0);
+    a.push(v + (Math.random() - .5) * .1); }
+  const m = Math.max(...a.map(Math.abs)) || 1; return a.map(v => v / m);
+}
+function demoDecode(name) {
+  const n = name.toLowerCase();
+  let kind = /emg.*(right|x2|2)|turn_right|right/.test(n) ? "emg2" : /emg|left|turn/.test(n) ? "emg1" : /beta|forward|focus/.test(n) ? "beta" : /alpha|hover|relax/.test(n) ? "alpha" : null;
+  if (!kind) return { command:"HOVER", speed:0, state:"UNKNOWN IMAGE (start API)", confidence:0, source:"demo (filename)", waveform:synthWave("alpha") };
+  const map = { alpha:["HOVER",0,"ALPHA RELAX"], beta:["FORWARD",.8,"BETA FOCUS"], emg1:["TURN_LEFT",0,"EMG x1"], emg2:["TURN_RIGHT",0,"EMG x2"] }[kind];
+  return { command:map[0], speed:map[1], state:map[2], confidence:.9, source:"demo (filename)", waveform:synthWave(kind) };
+}
+async function classifyFile(file) {
+  const t0 = performance.now();
+  try {
+    const fd = new FormData(); fd.append("image", file, file.name);
+    const r = await fetch($("apiUrl").value, { method:"POST", body:fd, headers:{ "ngrok-skip-browser-warning":"1" } });
+    const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || r.status);
+    apiOK = true; setApi("ok", `API online · ${Math.round(performance.now() - t0)} ms`);
+    return Object.assign(j, { source:`API (${Math.round(performance.now() - t0)} ms)` });
+  } catch (e) { apiOK = false; setApi("warn", "offline → demo decoder"); return demoDecode(file.name); }
+}
+
+/* ---------------------------------------------------------------- image queue */
+const queue = []; let busy = false;
+function showThumb(file) { const im = $("thumb"); im.src = URL.createObjectURL(file); im.style.display = "block"; $("dropLabel").style.display = "none"; }
+async function pump() {
+  if (busy) return; busy = true;
+  while (queue.length) {
+    $("dQueue").textContent = queue.length; const f = queue.shift(); showThumb(f);
+    applyCommand(await classifyFile(f)); $("dQueue").textContent = queue.length;
+    if (queue.length) await new Promise(r => setTimeout(r, CFG.QUEUE_GAP * 1000));
+  }
+  busy = false;
+}
+function enqueue(files) { for (const f of files) if (f.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name)) queue.push(f); pump(); }
+
+/* ---------------------------------------------------------------- in-browser sample EEG images (same recipe as the Colab generator) */
+function genSampleCanvas(kind) {
+  const FS = 250, TT = 2, N = FS * TT, rnd = (a, b) => a + Math.random() * (b - a);
+  const gauss = () => { let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  const x = new Float32Array(N); for (let i = 0; i < N; i++) x[i] = gauss() * 2;
+  const tt = i => i / FS, S2PI = 2 * Math.PI;
+  if (kind === "alpha") { const f = rnd(8.5, 12), p = rnd(0, 6); for (let i = 0; i < N; i++) x[i] += 20 * Math.sin(S2PI * f * tt(i) + p); }
+  else if (kind === "beta") { const fs = [rnd(14, 27), rnd(14, 27)], ps = [rnd(0, 6), rnd(0, 6)];
+    for (let i = 0; i < N; i++) x[i] += 9 * Math.sin(S2PI * fs[0] * tt(i) + ps[0]) + 9 * Math.sin(S2PI * fs[1] * tt(i) + ps[1]) + 4 * Math.sin(S2PI * 10 * tt(i)); }
+  else { const centers = kind === "emg1" ? [rnd(.3, 1.7)] : [rnd(.35, .6), rnd(1.3, 1.6)];
+    for (let i = 0; i < N; i++) x[i] += 8 * Math.sin(S2PI * 10 * tt(i));
+    for (const c of centers) { const comps = Array.from({ length:14 }, () => [rnd(8, 16), rnd(30, 110), rnd(0, 6)]);
+      for (let i = 0; i < N; i++) { const w = Math.max(0, 1 - Math.abs(tt(i) - c) / .17); if (w > 0) x[i] += w * comps.reduce((s, [a, f, p]) => s + a * Math.sin(S2PI * f * tt(i) + p), 0); } } }
+  const W = 640, H = 240, cv = document.createElement("canvas"); cv.width = W; cv.height = H; const g = cv.getContext("2d");
+  g.fillStyle = "#0e1117"; g.fillRect(0, 0, W, H);
+  let lo = Infinity, hi = -Infinity; for (const v of x) { lo = Math.min(lo, v); hi = Math.max(hi, v); } lo *= 1.05; hi *= 1.05;
+  g.strokeStyle = "#4cc9f0"; g.lineWidth = 1.6; g.lineJoin = "round"; g.beginPath();
+  for (let i = 0; i < N; i++) { const px = i / (N - 1) * W, py = H * (1 - (x[i] - lo) / (hi - lo)); i ? g.lineTo(px, py) : g.moveTo(px, py); }
+  g.stroke(); return cv;
+}
+function sendSample(kind) {
+  const names = { alpha:"alpha_hover", beta:"beta_forward", emg1:"emg_turn_left", emg2:"emg_turn_right" };
+  genSampleCanvas(kind).toBlob(b => enqueue([new File([b], names[kind] + ".png", { type:"image/png" })]), "image/png");
+}
+
+/* ---------------------------------------------------------------- EEG waveform canvas */
+let wave = synthWave("alpha"), waveCol = "#3a86c8", wavePhase = 0;
+function setWave(w, cmd) { if (w && w.length) wave = w.slice(); waveCol = cmd === "FORWARD" ? "#12a150" : cmd && cmd.startsWith("TURN") ? "#d6336c" : "#3a86c8"; }
+function drawWave(dt) {
+  const c = $("wave"), g = c.getContext("2d"), W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+  g.strokeStyle = "#d5dee5"; g.lineWidth = 1; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+  wavePhase = (wavePhase + dt * 25) % wave.length; const n = wave.length; g.strokeStyle = waveCol; g.lineWidth = 2; g.shadowColor = waveCol; g.shadowBlur = 6; g.beginPath();
+  for (let i = 0; i < n; i++) { const v = wave[(i + Math.floor(wavePhase)) % n], x = i / (n - 1) * W, y = H / 2 - v * H * .42; i ? g.lineTo(x, y) : g.moveTo(x, y); }
+  g.stroke(); g.shadowBlur = 0;
+}
+
+/* ---------------------------------------------------------------- gamepad: wake-up, status badge, dual-rumble */
+const PAD = { awake:false, id:null, lastSend:0, wasRumbling:false, testUntil:0, badge:"" };
+function getPad() {
+  const list = (navigator.getGamepads ? Array.from(navigator.getGamepads()) : []).filter(g => g && g.connected);
+  return list.find(g => g.vibrationActuator) || list[0] || null;
+}
+function setBadge(cls, txt) { if (PAD.badge === txt) return; PAD.badge = txt; const b = $("padBadge"); b.className = "badge " + cls; b.textContent = txt; }
+function pollPad() {                           // called every animation frame (Chrome only refreshes pad state when polled)
+  const g = getPad();
+  if (!g) { PAD.id = null; PAD.awake = false; setBadge("off", "Controller: Not detected (connect, then press a button)"); return null; }
+  const id = g.index + ":" + g.id; if (PAD.id !== id) { PAD.id = id; PAD.awake = false; }
+  if (!PAD.awake && (g.buttons.some(b => b.pressed) || g.axes.some(a => Math.abs(a) > 0.5))) PAD.awake = true;
+  if (!g.vibrationActuator) setBadge("warn", "Controller: Connected (no rumble support in this browser)");
+  else if (PAD.awake) setBadge("ok", "Controller: Active (Rumble Ready)");
+  else setBadge("warn", "Controller: Connected (Press any button to wake)");
+  return g;
+}
+function sendRumble(g, strong, weak, dur) {
+  if (!g || !g.vibrationActuator) return;
+  try {
+    const p = g.vibrationActuator.playEffect("dual-rumble", { startDelay:0, duration:dur, weakMagnitude:weak, strongMagnitude:strong });   // strong = LEFT grip, weak = RIGHT grip
+    if (p && p.then) p.then(() => { if (strong > 0 || weak > 0) PAD.awake = true; }).catch(() => {});
+  } catch (e) { /* controller unplugged mid-call */ }
+}
+function rumbleTick(now, g) {
+  const testing = now < PAD.testUntil, mix = rumbleMix(S.ranges);
+  let L = 0, R = 0;
+  if (testing) L = R = 1; else if (!S.mute && mix.any) { L = mix.L; R = mix.R; }
+  S.hapL = L; S.hapR = R;                                    // live HUD bars
+  if (testing || !g || !g.vibrationActuator) return;
+  if (L > 0 || R > 0) { if (now - PAD.lastSend >= 80) { PAD.lastSend = now; PAD.wasRumbling = true; sendRumble(g, L, R, 100); } }
+  else if (PAD.wasRumbling) { PAD.wasRumbling = false; sendRumble(g, 0, 0, 100); }   // all walls >= 1.5 m: stop immediately
+}
+function stopRumble() { const g = getPad(); if (g && g.vibrationActuator) { PAD.wasRumbling = false; sendRumble(g, 0, 0, 100); } }
+window.addEventListener("gamepadconnected", e => { PAD.id = null; pollPad(); banner(`🎮 ${e.gamepad.id.slice(0, 40)} connected`); });
+window.addEventListener("gamepaddisconnected", () => { PAD.id = null; PAD.awake = false; pollPad(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopRumble(); });
+function padTest() {
+  const g = pollPad();
+  if (!g) return banner("No controller found — press a button on it first");
+  if (!g.vibrationActuator) return banner("This controller has no vibrationActuator in this browser");
+  PAD.testUntil = performance.now() + 1000; PAD.wasRumbling = true; sendRumble(g, 1, 1, 1000); banner("Testing vibration… both motors 1 s");
+}
+
+/* ---------------------------------------------------------------- HUD */
+const TOFS = ["front","left","right","back"];
+$("tofs").innerHTML = TOFS.map(k => `<div class="tof" id="tof_${k}"><div class="row"><span class="k">${k[0].toUpperCase() + k.slice(1)}</span><span class="v" id="tv_${k}">—</span></div><div class="bar"><i id="tb_${k}"></i></div></div>`).join("");
+function hud() {
+  for (const k of TOFS) { const d = S.ranges[k], el = $("tof_" + k);
+    $("tv_" + k).textContent = d >= CFG.MAXR - 1e-3 ? `> ${CFG.MAXR.toFixed(1)} m` : `${d.toFixed(2)} m  · ${Math.round(prox(d) * 100)}%`;
+    $("tb_" + k).style.width = Math.round(prox(d) * 100) + "%"; el.classList.toggle("near", d < CFG.WARN); }
+  $("hL").textContent = Math.round(S.hapL * 100) + "%"; $("hR").textContent = Math.round(S.hapR * 100) + "%";
+  $("hLb").style.width = S.hapL * 100 + "%"; $("hRb").style.width = S.hapR * 100 + "%";
+  $("tFlight").textContent = `${S.mode} ${Math.abs(S.v).toFixed(2)} m/s`;
+  $("tHead").textContent = String(Math.round(((S.yaw * 180 / Math.PI) % 360 + 360) % 360)).padStart(3, "0") + "°";
+  const b = $("banner"); const warn = S.contact || S.ranges.front < 0.8 && S.mode === "FORWARD";
+  b.classList.toggle("warn", warn); if (S.contact) b.innerHTML = "⚠ <b>CONTACT</b> — wall hit";
+}
+
+/* ---------------------------------------------------------------- THREE scene */
+const canvas = $("gl");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)); renderer.setSize(innerWidth, innerHeight);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xffffff); scene.fog = new THREE.FogExp2(0xffffff, 0.006);
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 200);
+scene.add(new THREE.AmbientLight(0xffffff, 0.75)); scene.add(new THREE.HemisphereLight(0xffffff, 0xaab8c0, 0.6));
+const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(6, 12, 8); scene.add(sun);
+const key = new THREE.PointLight(0xffffff, 0.5, 14); scene.add(key);
+
+// floor + grid (light lab look, after the reference picture: coloured axes, ticked grids, back-wall grids)
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(HALF * 2, HALF * 2), new THREE.MeshBasicMaterial({ color:0xfbfcfd }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const grid = new THREE.GridHelper(HALF * 2, HALF * 2, 0x6b7680, 0xc2c9cf); grid.position.y = 0.01; scene.add(grid);
+const WALL_H = 3;
+function wallGrid(axis, val) {                       // fine grid drawn on the two far walls
+  const minor = [], major = [], put = (arr, p, q) => arr.push(...p, ...q);
+  const at = (u, y) => axis === "x" ? [val, y, u] : [u, y, val];
+  for (let u = -HALF; u <= HALF + 1e-6; u += 0.5) put(Math.abs(u / 2 - Math.round(u / 2)) < 1e-6 ? major : minor, at(u, 0), at(u, WALL_H));
+  for (let y = 0; y <= WALL_H + 1e-6; y += 0.25) put(Math.abs(y - Math.round(y)) < 1e-6 ? major : minor, at(-HALF, y), at(HALF, y));
+  for (const [arr, col, op] of [[minor, 0xaab3bb, .55], [major, 0x4a535b, .9]]) {
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+    scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color:col, transparent:true, opacity:op })));
+  }
+}
+wallGrid("x", -HALF); wallGrid("z", -HALF);
+// walls (faint glass) + obstacles (green)
+for (const b of BOXES) {
+  const w = b.x1 - b.x0, d = b.z1 - b.z0, isWall = b.kind === "wall", h = isWall ? WALL_H : 2.6, col = isWall ? 0x8a96a0 : 0x1f9d55;
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const m = new THREE.Mesh(geo, isWall
+    ? new THREE.MeshBasicMaterial({ color:0xdde4e9, transparent:true, opacity:.10, depthWrite:false })
+    : new THREE.MeshStandardMaterial({ color:0xbfe9cf, roughness:.55, metalness:.1, emissive:0x2fbf71, emissiveIntensity:.08 }));
+  m.position.set((b.x0 + b.x1) / 2, h / 2, (b.z0 + b.z1) / 2); scene.add(m);
+  const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color:col })); e.position.copy(m.position); scene.add(e);
+  if (!isWall) { const glow = new THREE.Mesh(new THREE.BoxGeometry(w + .06, .06, d + .06), new THREE.MeshBasicMaterial({ color:col })); glow.position.set(m.position.x, 0.03, m.position.z); scene.add(glow); }
+}
+// coloured axes + tick labels (X red, Y green, Z blue — Z-up robotics frame, origin at the far corner)
+function textSprite(txt, x, y, z, size, color, weight) {
+  const cv = document.createElement("canvas"); cv.width = 256; cv.height = 128; const g = cv.getContext("2d");
+  g.font = `${weight || "600"} 64px Consolas, Menlo, monospace`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = color; g.fillText(txt, 128, 64);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map:new THREE.CanvasTexture(cv), transparent:true, depthWrite:false, fog:false }));
+  sp.position.set(x, y, z); sp.scale.set(size * 2, size, 1); scene.add(sp); return sp;
+}
+function axisBar(p0, p1, color, r) {
+  const A = new THREE.Vector3(...p0), B = new THREE.Vector3(...p1), dir = B.clone().sub(A), len = dir.length(); dir.normalize();
+  const bar = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 10), new THREE.MeshBasicMaterial({ color }));
+  bar.position.copy(A).add(B).multiplyScalar(.5); bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir); scene.add(bar);
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(r * 4, r * 12, 14), new THREE.MeshBasicMaterial({ color }));
+  cone.position.copy(B).addScaledVector(dir, r * 6); cone.quaternion.copy(bar.quaternion); scene.add(cone);
+}
+axisBar([-HALF, .06, -HALF], [-HALF, .06, HALF + 1], 0xe02020, .07); textSprite("X", -HALF, .5, HALF + 3, 2.4, "#e02020", "700");
+axisBar([-HALF, .06, -HALF], [HALF + 1, .06, -HALF], 0x1fc81f, .07); textSprite("Y", HALF + 3, .5, -HALF, 2.4, "#17b017", "700");
+axisBar([-HALF, 0, -HALF], [-HALF, 5, -HALF], 0x2828f0, .07);        textSprite("Z", -HALF, 7, -HALF, 2.4, "#2828f0", "700");
+for (let v = -HALF; v <= HALF; v += 4) {
+  textSprite(String(v), v, .05, HALF + 1.8, 1.3, "#59636c");          // along the front-left edge
+  textSprite(String(v), HALF + 1.8, .05, v, 1.3, "#59636c");          // along the front-right edge
+}
+for (let y = 0; y <= WALL_H; y++) {
+  textSprite(y + " m", -HALF - 1.6, y, HALF, 1.1, "#59636c");
+  textSprite(y + " m", HALF, y, -HALF - 1.6, 1.1, "#59636c");
+}
+// floating dust
+{ const n = 300, p = new Float32Array(n * 3); for (let i = 0; i < n; i++) { p[i*3] = (Math.random() - .5) * HALF * 2; p[i*3+1] = Math.random() * 3; p[i*3+2] = (Math.random() - .5) * HALF * 2; }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(p, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color:0x8fa3b0, size:.04, transparent:true, opacity:.35 }))); }
+// start pad ring
+{ const r = new THREE.Mesh(new THREE.RingGeometry(.5, .6, 40), new THREE.MeshBasicMaterial({ color:0x12a150, side:THREE.DoubleSide })); r.rotation.x = -Math.PI / 2; r.position.set(START.x, .02, START.z); scene.add(r); }
+
+// drone — green airframe, salmon props with dark outline, blue motor caps (after the reference picture)
+const drone = new THREE.Group(), body = new THREE.Group(); drone.add(body); drone.rotation.order = "YXZ"; scene.add(drone);
+const rotors = [];
+{ const shell  = new THREE.MeshStandardMaterial({ color:0x4fd46a, metalness:.15, roughness:.35, emissive:0x0c4a1c, emissiveIntensity:.25 });
+  const shell2 = new THREE.MeshStandardMaterial({ color:0x2fae4a, metalness:.15, roughness:.4 });
+  const blue   = new THREE.MeshStandardMaterial({ color:0x3b3bd6, metalness:.2, roughness:.4 });
+  const salmon = new THREE.MeshStandardMaterial({ color:0xee7a6e, metalness:.1, roughness:.4, side:THREE.DoubleSide });
+  const pink   = new THREE.MeshBasicMaterial({ color:0xff8fcf });
+  const ink    = new THREE.LineBasicMaterial({ color:0x1a1a1a });
+  const hull = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), shell); hull.scale.set(.2, .07, .2); body.add(hull);
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12), shell2); canopy.scale.set(.11, .05, .11); canopy.position.y = .05; body.add(canopy);
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(.08, .04, .07), new THREE.MeshBasicMaterial({ color:0x0b6b2e })); nose.position.set(0, .03, -.2); body.add(nose);
+  [[1,1],[-1,1],[1,-1],[-1,-1]].forEach(([sx, sz], i) => {
+    const arm = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), shell); arm.scale.set(.27, .04, .06); arm.position.set(sx * .15, 0, sz * .15); arm.rotation.y = sx * sz * Math.PI / 4 * -1; body.add(arm);
+    const pod = new THREE.Mesh(new THREE.SphereGeometry(.075, 16, 12), shell); pod.scale.y = .75; pod.position.set(sx * .3, 0, sz * .3); body.add(pod);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, .05, 16), blue); cap.position.set(sx * .3, .065, sz * .3); body.add(cap);
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(.012, .012, .07, 8), pink); pin.position.set(sx * .3, -.045, sz * .3); body.add(pin);
+    const rot = new THREE.Group(); rot.position.set(sx * .3, .085, sz * .3); rot.rotation.y = i * .9;
+    for (const side of [1, -1]) {
+      const geo = new THREE.BoxGeometry(.3, .008, .055), bl = new THREE.Mesh(geo, salmon); bl.position.x = side * .15;
+      bl.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), ink)); rot.add(bl);
+    }
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(.3, 28), new THREE.MeshBasicMaterial({ color:0xee7a6e, transparent:true, opacity:.10, side:THREE.DoubleSide, depthWrite:false }));
+    disc.rotation.x = -Math.PI / 2; rot.add(disc); body.add(rot); rotors.push(rot);
+  });
+  const under = new THREE.PointLight(0x7dffa0, .6, 4); under.position.y = -.2; body.add(under);
+  const halo = new THREE.Mesh(new THREE.RingGeometry(.32, .35, 32), new THREE.MeshBasicMaterial({ color:0x1f9d55, side:THREE.DoubleSide, transparent:true, opacity:.5 })); halo.rotation.x = -Math.PI / 2; halo.position.y = -.06; body.add(halo); }
+body.scale.setScalar(1.35);
+const shadow = new THREE.Mesh(new THREE.CircleGeometry(.4, 24), new THREE.MeshBasicMaterial({ color:0x000000, transparent:true, opacity:.22 })); shadow.rotation.x = -Math.PI / 2; shadow.position.y = .02; scene.add(shadow);
+
+// laser beams (cylinders aligned along each ray) + hit sparks
+const UP = new THREE.Vector3(0, 1, 0), BEAM_Y = 1.2, beams = {};
+for (const k of TOFS) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, 1, 6), new THREE.MeshBasicMaterial({ color:0x16a34a, transparent:true, opacity:.85 }));
+  const s = new THREE.Mesh(new THREE.SphereGeometry(.07, 10, 10), new THREE.MeshBasicMaterial({ color:0x16a34a }));
+  scene.add(m); scene.add(s); beams[k] = { m, s };
+}
+const cA = new THREE.Color(0x16a34a), cB = new THREE.Color(0xe03131), cT = new THREE.Color(), dirV = new THREE.Vector3();
+function updateBeams() {
+  const D = dirs(S.yaw);
+  for (const k of TOFS) {
+    const d = S.ranges[k], { m, s } = beams[k], dx = D[k][0], dz = D[k][1];
+    dirV.set(dx, 0, dz); m.position.set(S.x + dx * d / 2, BEAM_Y, S.z + dz * d / 2); m.scale.set(1, d, 1); m.quaternion.setFromUnitVectors(UP, dirV);
+    s.position.set(S.x + dx * d, BEAM_Y, S.z + dz * d); const near = d < CFG.WARN;
+    cT.copy(cA).lerp(cB, near ? .5 + .5 * prox(d) : 0); m.material.color.copy(cT); s.material.color.copy(cT);
+    s.visible = d < CFG.MAXR - 1e-3; m.material.opacity = near ? .95 : .55; s.scale.setScalar(near ? 1 + prox(d) : .7);
+  }
+}
+
+// post-processing bloom (optional: skipped if the extra scripts failed to load)
+let composer = null;
+if (false && THREE.EffectComposer && THREE.RenderPass && THREE.UnrealBloomPass) {   // bloom disabled: it washes out the white scene
+  try { composer = new THREE.EffectComposer(renderer); composer.addPass(new THREE.RenderPass(scene, camera));
+        composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.85, 0.55, 0.12)); } catch (e) { composer = null; }
+}
+addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); if (composer) composer.setSize(innerWidth, innerHeight); });
+
+/* ---------------------------------------------------------------- camera + frame loop */
+function updateCamera(dt) {
+  const wantFov = S.cam === "iso" ? 34 : 62;
+  if (camera.fov !== wantFov) { camera.fov = wantFov; camera.updateProjectionMatrix(); }
+  if (S.cam === "iso") { camera.up.set(0, 1, 0); camera.position.set(38, 31, 38); camera.lookAt(0, 1.2, 0); return; }
+  if (S.cam === "top") { camera.up.set(0, 0, -1); camera.position.set(0, 27, 0.01); camera.lookAt(0, 0, 0); return; }
+  camera.up.set(0, 1, 0);
+  let e = S.yaw - S.camYaw; e = Math.atan2(Math.sin(e), Math.cos(e)); S.camYaw += e * Math.min(1, 3.5 * dt);
+  const sy = Math.sin(S.camYaw), cy = Math.cos(S.camYaw), LIM = HALF - 0.7,
+        tx = clamp(S.x + sy * 4.6, -LIM, LIM), tz = clamp(S.z + cy * 4.6, -LIM, LIM), k = Math.min(1, 6 * dt);   // keep the camera INSIDE the arena (walls are solid)
+  camera.position.x += (tx - camera.position.x) * k; const ty = 2.5 + Math.max(0, 3 - Math.hypot(tx - S.x, tz - S.z)) * 1.2;   // wall at our back: rise up and look down instead
+  camera.position.y += (ty - camera.position.y) * k; camera.position.z += (tz - camera.position.z) * k;
+  camera.lookAt(S.x - sy * 2, 1.0, S.z - cy * 2);
+}
+let last = performance.now(), hudT = 0, prevV = 0, prevYaw = 0;
+function frame(now) {
+  requestAnimationFrame(frame); const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  stepSim(dt);
+  const accel = (S.v - prevV) / Math.max(dt, 1e-3), yawRate = (S.yaw - prevYaw) / Math.max(dt, 1e-3); prevV = S.v; prevYaw = S.yaw;
+  const bob = Math.sin(S.t * 2.2) * .05;
+  drone.position.set(S.x, BEAM_Y + bob, S.z); drone.rotation.set(-clamp(S.v * .09 + accel * .01, -.35, .35), S.yaw, clamp(yawRate * .12, -.4, .4) + Math.sin(S.t * 1.3) * .015);
+  shadow.position.set(S.x, .02, S.z); shadow.scale.setScalar(1 - bob);
+  const spin = (S.mode === "FORWARD" ? 55 : 38) * dt; rotors.forEach((r, i) => { r.rotation.y += i % 2 ? -spin : spin; });
+  key.position.set(S.x, 2.2, S.z);
+  updateBeams(); updateCamera(dt); drawWave(dt); rumbleTick(now, pollPad());
+  hudT += dt; if (hudT > 0.08) { hudT = 0; hud(); }
+  composer ? composer.render() : renderer.render(scene, camera);
+}
+
+/* ---------------------------------------------------------------- UI wiring */
+const drop = $("drop"), fileIn = $("file");
+drop.addEventListener("click", () => fileIn.click()); fileIn.addEventListener("change", () => { enqueue(fileIn.files); fileIn.value = ""; });
+["dragenter", "dragover"].forEach(ev => addEventListener(ev, e => { e.preventDefault(); if (drop.contains(e.target) || e.target === drop) drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+addEventListener("drop", e => { if (e.dataTransfer && e.dataTransfer.files.length) enqueue(e.dataTransfer.files); });   // drop anywhere on the page
+document.querySelectorAll("[data-sample]").forEach(b => b.addEventListener("click", () => sendSample(b.dataset.sample)));
+$("apiTest").addEventListener("click", apiTest); $("apiUrl").addEventListener("change", () => { try { localStorage.setItem("eegApi", $("apiUrl").value); } catch (e) {} apiTest(); });
+try { const u = localStorage.getItem("eegApi"); if (u) $("apiUrl").value = u; } catch (e) {}
+$("gain").addEventListener("input", e => { S.gain = +e.target.value; $("gainV").textContent = "×" + S.gain.toFixed(1); });
+$("hold").addEventListener("change", e => { S.holdS = +e.target.value; });
+$("camBtn").addEventListener("click", toggleCam); $("resetBtn").addEventListener("click", resetDrone);
+$("padTest").addEventListener("click", padTest);
+$("padOff").addEventListener("click", e => { const m = e.target.dataset.m === "1" ? "0" : "1"; e.target.dataset.m = m; S.mute = m === "1"; e.target.textContent = "mute: " + (S.mute ? "ON" : "off"); });
+function toggleCam() { const order = ["iso", "follow", "top"]; S.cam = order[(order.indexOf(S.cam) + 1) % order.length]; $("camBtn").textContent = "camera: " + S.cam; }
+addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return; const k = e.key.toLowerCase();
+  if (k === "1") applyCommand({ command:"HOVER", speed:0, state:"MANUAL", source:"keyboard", confidence:1, waveform:synthWave("alpha") });
+  else if (k === "2") applyCommand({ command:"FORWARD", speed:.8, state:"MANUAL", source:"keyboard", confidence:1, waveform:synthWave("beta") });
+  else if (k === "q") applyCommand({ command:"TURN_LEFT", speed:0, state:"MANUAL", source:"keyboard", confidence:1, waveform:synthWave("emg1") });
+  else if (k === "e") applyCommand({ command:"TURN_RIGHT", speed:0, state:"MANUAL", source:"keyboard", confidence:1, waveform:synthWave("emg2") });
+  else if (k === "c") toggleCam(); else if (k === "r") resetDrone();
+});
+pollPad();
+
+senseRanges(); apiTest(); requestAnimationFrame(frame);
+window.__sim = { S, CFG, PAD, camera, BOXES, rayDist, rumbleI, rumbleMix, stepSim, applyCommand, classifyFile, enqueue, sendSample, genSampleCanvas, prox, getPad, pollPad };
+</script>
+</body>
+</html>
